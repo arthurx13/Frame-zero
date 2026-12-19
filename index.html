@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0b0f">
+<title>FRAME ZERO — Prototype 0.1</title>
+<style>
+  :root{
+    --bg:#0a0b0f; --panel:#14161d; --line:#262a35; --text:#e9edf5; --dim:#8a92a3;
+    --cyan:#00e5ff; --orange:#ff7a1a; --purple:#a855f7;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.4}
+  body{padding:max(10px,env(safe-area-inset-top)) 12px max(24px,env(safe-area-inset-bottom));
+    max-width:560px;margin:0 auto;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+  h1{font-size:18px;margin:4px 0 2px;letter-spacing:.04em}
+  h1 span{color:var(--cyan)}
+  .sub{color:var(--dim);font-size:12.5px;margin:0 0 10px}
+  #view{height:min(60dvh,calc((100vw - 24px) * 16 / 9));aspect-ratio:9/16;margin:0 auto;
+    background:#000;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  #view canvas{display:block;width:100%;height:100%}
+  .bar{display:flex;gap:8px;align-items:center;margin:10px 0 4px}
+  input[type=range]{flex:1;accent-color:var(--cyan);height:28px}
+  #clock{font-variant-numeric:tabular-nums;color:var(--dim);font-size:12.5px;min-width:112px;text-align:right}
+  .btns{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0}
+  button{font:inherit;font-weight:600;color:var(--text);background:var(--panel);border:1px solid var(--line);
+    border-radius:8px;padding:13px 4px;min-height:48px}
+  button:active{background:#1d2130}
+  button:disabled{opacity:.4}
+  #bExport{background:var(--cyan);color:#001418;border-color:var(--cyan)}
+  #bExport:disabled{background:var(--panel);color:var(--dim);border-color:var(--line)}
+  progress{width:100%;height:8px;accent-color:var(--cyan)}
+  #status{min-height:20px;color:var(--text);font-size:13.5px;margin:6px 0}
+  h2{font-size:13.5px;margin:16px 0 6px;color:var(--dim);font-weight:600}
+  #caps{list-style:none;margin:0;padding:0;font-size:13px}
+  #caps li{padding:2px 0}
+  .ok{color:#5ef2a5}.no{color:#ff6b6b}.maybe{color:var(--orange)}
+  #log{background:#07080b;border:1px solid var(--line);border-radius:6px;padding:8px;margin:0;
+    font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;color:#b8c0d0;max-height:170px;overflow:auto;
+    white-space:pre-wrap;-webkit-user-select:text;user-select:text}
+  #result{margin-top:10px}
+  #result video{width:100%;max-height:60dvh;background:#000;border-radius:6px}
+  #result a{display:block;margin:8px 0;padding:13px;text-align:center;background:var(--orange);color:#1a0c00;
+    font-weight:700;border-radius:8px;text-decoration:none}
+  #result a.alt{background:var(--panel);color:var(--text);border:1px solid var(--line)}
+  #result p{font-size:12.5px;color:var(--dim);margin:4px 0;-webkit-user-select:text;user-select:text}
+  code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--cyan)}
+</style>
+<!-- MP4 muxer (MIT licence, free). Pinned version. If it cannot load, the page falls back to MediaRecorder export. -->
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.js"></script>
+</head>
+<body>
+<h1>FRAME <span>ZERO</span> — prototype 0.1</h1>
+<p class="sub">6-second F0 scene · 1080×1920 · 30 FPS · untested until you run it on your phone</p>
+
+<div id="view"><canvas id="preview"></canvas></div>
+
+<div class="bar">
+  <input id="seek" type="range" min="0" max="179" step="1" value="0" aria-label="Frame">
+  <div id="clock">0.00s · f000/179</div>
+</div>
+
+<div class="btns">
+  <button id="bPlay">Play</button>
+  <button id="bPause">Pause</button>
+  <button id="bRestart">Restart</button>
+  <button id="bExport">Export</button>
+</div>
+<progress id="prog" value="0" max="1" hidden></progress>
+<div id="status">Ready. Tap Play to start the sound and animation.</div>
+<div id="result"></div>
+
+<h2>Export capabilities on this device</h2>
+<ul id="caps"><li>Checking…</li></ul>
+
+<h2>Log</h2>
+<pre id="log"></pre>
+
+<script>
+(() => {
+'use strict';
+
+/* ============================================================
+   FRAME ZERO — prototype 0.1
+   Everything on screen is a pure function of time: drawScene(t).
+   Preview and export call the same function, so frames match.
+   ============================================================ */
+
+const W = 1080, H = 1920, FPS = 30, DUR = 6, NF = DUR * FPS; // 180 frames
+const GROUND = 1230;
+const CYAN = '#00e5ff', ORANGE = '#ff7a1a', PURPLE = '#a855f7', WHITE = '#f4f6fa';
+const TAU = Math.PI * 2;
+const MSG = 'FRAME 0001 \u2014 DELETED';
+
+// ---------- timeline (seconds) ----------
+const T_WALK0 = 0.85, T_WALK1 = 3.0;
+const T_GLITCH = 3.9, T_GLITCH_END = 4.75;
+const NOTES = [3.9, 4.1, 4.3];
+const T_SQ_IN = 1.9, T_SQ_OUT = 4.7;
+const T_TEXT = 4.85, T_CUT = 5.8;
+
+// ---------- math helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, u) => a + (b - a) * u;
+const smooth = u => { u = clamp(u); return u * u * (3 - 2 * u); };
+const easeInOutSine = u => -(Math.cos(Math.PI * clamp(u)) - 1) / 2;
+const easeOutBack = u => 1 + 2.70158 * Math.pow(u - 1, 3) + 1.70158 * Math.pow(u - 1, 2);
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const hash2 = (a, b) => hash(a * 57.13 + b * 13.7 + 0.5);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const $ = id => document.getElementById(id);
+
+let CUR_S = 1; // current render scale (shadow blur is not scaled by transforms)
+
+/* ============================================================
+   MOTION: everything about F0's movement as functions of t
+   ============================================================ */
+const X1 = 720, STEP = 165;
+
+function xpos(t) {
+  if (t <= T_WALK0) return 0;
+  if (t >= T_WALK1) return X1;
+  return X1 * easeInOutSine((t - T_WALK0) / (T_WALK1 - T_WALK0));
+}
+function speed(t) { return Math.abs(xpos(t + 0.004) - xpos(t - 0.004)) / 0.008; }
+function walkPhase(t) { return xpos(t) / STEP * Math.PI; }
+const camAbs = t => xpos(Math.max(0, t - 0.3));
+
+// anticipation crouch (0.5-0.85) then damped-spring release
+function crouch(t) {
+  if (t < 0.5) return 0;
+  if (t < T_WALK0) { const u = (t - 0.5) / 0.35; return 1 - (1 - u) * (1 - u); }
+  const s = t - T_WALK0;
+  return Math.exp(-6 * s) * Math.cos(14 * s);
+}
+
+// keyframes: [time, gazeX, gazeY, eyeScale]
+const GAZE = [
+  [0, 1, 0, 1], [2.0, 1, 0, 1], [2.25, .9, -.45, 1], [3.2, .9, -.45, 1], [3.35, 1, 0, 1],
+  [3.9, 1, 0, 1], [4.0, .4, -.9, 1], [4.25, .4, -.9, 1], [4.35, -1, 0, 1], [4.55, -1, 0, 1],
+  [4.95, 0, 0, 1.55], [5.8, 0, 0, 1.55]
+];
+function gazeAt(t) {
+  if (t <= GAZE[0][0]) return GAZE[0].slice(1);
+  for (let i = 0; i < GAZE.length - 1; i++) {
+    const a = GAZE[i], b = GAZE[i + 1];
+    if (t >= a[0] && t < b[0]) {
+      const u = smooth((t - a[0]) / (b[0] - a[0]));
+      return [lerp(a[1], b[1], u), lerp(a[2], b[2], u), lerp(a[3], b[3], u)];
+    }
+  }
+  return GAZE[GAZE.length - 1].slice(1);
+}
+
+// the signature cyan eye: steady -> unstable -> violent -> steady
+function eyeAlpha(t, f) {
+  if (t < 3.2) return 1;
+  if (t < T_GLITCH) {
+    const p = 0.12 + 0.35 * (t - 3.2) / 0.7;
+    return hash(f * 1.7) < p ? 0.08 : 1;
+  }
+  if (t < 4.75) return hash(f * 2.9) < 0.5 ? 0.25 + 0.5 * hash(f * 7.3) : 1;
+  if (t > 5.3 && t < 5.45 && hash(f * 4.1) < 0.4) return 0.2;
+  return 1;
+}
+
+function poseF0(t) {
+  const f = Math.round(t * FPS);
+  const sp = speed(t), walk = clamp(sp / 90), p = walkPhase(t);
+  const c = crouch(t);
+  let lean = -0.2 * c + 0.1 * walk;
+  let sy = 1 - 0.09 * c;
+  sy += 0.04 * Math.cos(2 * p) * walk;                 // squash on every footfall
+  sy += 0.012 * Math.sin(t * 3.4) * (1 - walk);        // breathing
+  let hop = 0, startle = 0;
+
+  const s = t - T_WALK1;                               // braking follow-through
+  if (s > 0) {
+    sy -= 0.06 * Math.exp(-6 * s) * Math.sin(15 * s);
+    lean += 0.12 * Math.exp(-5 * s) * Math.sin(9 * s);
+  }
+  const s2 = t - T_GLITCH;                             // startle when reality freezes
+  if (s2 >= 0) {
+    startle = Math.exp(-5 * s2);
+    sy += 0.12 * Math.exp(-9 * s2) * Math.cos(18 * s2);
+    lean -= 0.22 * Math.exp(-7 * s2);
+    hop = s2 < 0.4 ? 55 * Math.sin(s2 / 0.4 * Math.PI) : 0;
+  }
+  const g = gazeAt(t);
+  return {
+    p, walk, crouch: c, lean, hop, startle,
+    sy, sx: 1 / Math.sqrt(sy),
+    gx: g[0], gy: g[1], es: g[2], eyeA: eyeAlpha(t, f)
+  };
+}
+
+// footstep sound times derived from the same walk phase (deterministic)
+function footTimes() {
+  const out = [];
+  let k = 0, prev = walkPhase(T_WALK0);
+  for (let t = T_WALK0; t <= T_WALK1 + 0.2; t += 0.001) {
+    const p = walkPhase(t);
+    const target = Math.PI / 2 + k * Math.PI;
+    if (prev < target && p >= target && clamp(speed(t) / 90) > 0.45) { out.push(t); k++; }
+    else if (p >= target) k++;
+    prev = p;
+  }
+  return out;
+}
+
+function glitchI(t) {
+  if (t < T_GLITCH || t > T_GLITCH_END) return 0;
+  let g = 0.22;
+  for (const n of NOTES) if (t >= n) g = Math.max(g, Math.exp(-(t - n) * 13));
+  if (t > 4.5) g *= 1 - (t - 4.5) / 0.25;
+  return clamp(g);
+}
+
+/* ============================================================
+   CHARACTER RIG: F0 (code-drawn vector stick figure)
+   ============================================================ */
+function drawF0(c, P, fx, o) {
+  o = o || {};
+  const col = o.color || WHITE, alpha = o.alpha == null ? 1 : o.alpha, lw = 12;
+  const L1 = 96, L2 = 94, T = 132, A1 = 68, A2 = 64, HR = 44;
+  const cp = Math.max(P.crouch, 0);
+  const amp = 0.46 * P.walk;
+
+  const legs = [0, 1].map(i => {
+    const pi = P.p + i * Math.PI;
+    const a = Math.sin(pi) * amp + (i ? 0.03 : -0.03) * (1 - P.walk) + 0.5 * cp;
+    const kb = Math.max(0, Math.cos(pi)) * 0.85 * P.walk + 0.04 + 0.9 * cp;
+    const b = a - kb;
+    const kx = L1 * Math.sin(a), ky = L1 * Math.cos(a);
+    return { kx, ky, fx: kx + L2 * Math.sin(b), fy: ky + L2 * Math.cos(b) };
+  });
+  const hipH = Math.max(legs[0].fy, legs[1].fy);       // keeps the lowest foot on the ground
+
+  c.save();
+  c.translate(fx, GROUND - P.hop);
+  c.scale(P.sx, P.sy);
+  c.translate(0, -hipH);
+  c.lineCap = 'round'; c.lineJoin = 'round'; c.lineWidth = lw;
+  c.strokeStyle = col; c.globalAlpha = alpha;
+  c.shadowColor = col; c.shadowBlur = (o.glow === false ? 0 : 10) * CUR_S;
+
+  // legs
+  for (let i = 0; i < 2; i++) {
+    const l = legs[i];
+    c.beginPath(); c.moveTo(0, 0); c.lineTo(l.kx, l.ky); c.lineTo(l.fx, l.fy); c.lineTo(l.fx + 22, l.fy); c.stroke();
+  }
+  // torso + head
+  const ln = P.lean;
+  const nx = T * Math.sin(ln), ny = -T * Math.cos(ln);
+  c.beginPath(); c.moveTo(0, 0); c.lineTo(nx, ny); c.stroke();
+  const hx = nx + Math.sin(ln) * (HR + 8) + P.gx * 5, hy = ny - Math.cos(ln) * (HR + 8) + P.gy * 4;
+  // arms
+  const shx = nx * 0.86, shy = ny * 0.86;
+  for (let i = 0; i < 2; i++) {
+    const ph = P.p + i * Math.PI - 0.45;
+    const a = -Math.sin(ph) * 0.7 * P.walk + (i ? 0.1 : -0.1) - 0.25 * cp + 1.1 * P.startle * (i ? 1 : 0.5);
+    const bend = 0.35 + 0.5 * Math.max(0, Math.cos(ph)) * P.walk;
+    const ex = shx + A1 * Math.sin(a), ey = shy + A1 * Math.cos(a);
+    const b = a + bend;
+    c.beginPath(); c.moveTo(shx, shy); c.lineTo(ex, ey); c.lineTo(ex + A2 * Math.sin(b), ey + A2 * Math.cos(b)); c.stroke();
+  }
+  c.beginPath(); c.arc(hx, hy, HR, 0, TAU); c.stroke();
+
+  // the single cyan eye
+  const eyeCol = o.eyeColor || CYAN;
+  const ea = o.eyeA == null ? P.eyeA : o.eyeA;
+  if (o.eye !== false && ea > 0.02) {
+    const ex = hx + P.gx * 17, ey = hy - 2 + P.gy * 13;
+    c.globalAlpha = alpha * ea;
+    c.shadowColor = eyeCol; c.shadowBlur = 34 * CUR_S;
+    c.fillStyle = eyeCol;
+    c.beginPath(); c.arc(ex, ey, 11 * P.es, 0, TAU); c.fill();
+    c.shadowBlur = 0; c.fillStyle = '#e8ffff';
+    c.beginPath(); c.arc(ex - 2, ey - 2, 4 * P.es, 0, TAU); c.fill();
+  }
+  c.restore();
+}
+
+/* ============================================================
+   WORLD: backdrop, dust, floating square, messages
+   ============================================================ */
+function drawBackdrop(c, cam, tw) {
+  // film-frame outlines drifting in the far layer; one frame is missing
+  c.lineWidth = 3; c.strokeStyle = 'rgba(255,255,255,0.07)';
+  const i0 = Math.floor((cam * 0.25 - 1000) / 520);
+  c.beginPath();
+  for (let idx = i0; idx < i0 + 8; idx++) {
+    if (idx === 1) continue; // MISSING LAW
+    const sx = 540 + idx * 520 - cam * 0.25;
+    c.rect(sx - 180, 330, 360, 640);
+  }
+  c.stroke();
+  // vertical grid lines, mid layer
+  c.lineWidth = 2; c.strokeStyle = 'rgba(255,255,255,0.045)'; c.beginPath();
+  const g0 = Math.floor((cam * 0.6 - 700) / 300);
+  for (let k = g0; k < g0 + 9; k++) { const sx = 540 + k * 300 - cam * 0.6; c.moveTo(sx, 0); c.lineTo(sx, GROUND); }
+  c.stroke();
+  // floor shade
+  const fg = c.createLinearGradient(0, GROUND, 0, GROUND + 420);
+  fg.addColorStop(0, 'rgba(255,255,255,0.05)'); fg.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = fg; c.fillRect(-200, GROUND, W + 400, 420);
+  // floor line
+  c.lineWidth = 3; c.strokeStyle = 'rgba(255,255,255,0.42)';
+  c.beginPath(); c.moveTo(-200, GROUND); c.lineTo(W + 200, GROUND); c.stroke();
+  // floor ticks move 1:1 with camera so walking reads clearly
+  c.lineWidth = 3; c.strokeStyle = 'rgba(255,255,255,0.22)'; c.beginPath();
+  const t0 = Math.floor((cam - 700) / 220);
+  for (let k = t0; k < t0 + 10; k++) { const sx = 540 + k * 220 - cam; c.moveTo(sx, GROUND + 16); c.lineTo(sx, GROUND + 40); }
+  c.stroke();
+  c.lineWidth = 2; c.strokeStyle = 'rgba(255,255,255,0.08)'; c.beginPath();
+  c.moveTo(-200, GROUND + 120); c.lineTo(W + 200, GROUND + 120);
+  c.moveTo(-200, GROUND + 270); c.lineTo(W + 200, GROUND + 270); c.stroke();
+}
+
+function drawDust(c, cam, tw) {
+  for (let i = 0; i < 36; i++) {
+    const bx = hash(i + 1) * 2600, by = 150 + hash(i + 50) * 1000;
+    const par = 0.15 + hash(i + 100) * 0.5, drift = 8 + hash(i + 150) * 22;
+    const sx = ((bx - cam * par - tw * drift) % 1400 + 1400) % 1400 - 160;
+    const sz = 3 + hash(i + 200) * 4;
+    c.globalAlpha = (0.18 + 0.3 * hash(i + 250)) * (0.7 + 0.3 * Math.sin(tw * 2 + i));
+    c.fillStyle = WHITE; c.fillRect(sx, by + 10 * Math.sin(tw * 0.8 + i), sz, sz);
+  }
+  c.globalAlpha = 1;
+}
+
+function squareState(t) {
+  if (t < T_SQ_IN || t >= T_SQ_OUT) return null;
+  const tw = Math.min(t, T_GLITCH);
+  const u = (t - T_SQ_IN) / 0.28;
+  return {
+    x: 880 - 60 * (tw - T_SQ_IN) + 24 * Math.sin(3.1 * tw),
+    y: 620 + 30 * Math.sin(2.4 * tw),
+    rot: 0.8 * tw + 0.25 * Math.sin(5 * tw),
+    sc: u >= 1 ? 1 : easeOutBack(u)
+  };
+}
+function drawSquare(c, t) {
+  const q = squareState(t);
+  if (q) {
+    c.save(); c.translate(q.x, q.y); c.rotate(q.rot); c.scale(q.sc, q.sc);
+    c.lineWidth = 7; c.lineJoin = 'miter'; c.strokeStyle = WHITE;
+    c.shadowColor = CYAN; c.shadowBlur = 22 * CUR_S;
+    c.strokeRect(-30, -30, 60, 60);
+    c.shadowBlur = 0; c.fillStyle = ORANGE; c.fillRect(18, 18, 12, 12);
+    c.restore();
+  }
+  // deletion burst (deterministic particles)
+  if (t >= T_SQ_OUT && t < T_SQ_OUT + 0.5) {
+    const u = (t - T_SQ_OUT) / 0.5, o = squareState(T_SQ_OUT - 0.001) || { x: 760, y: 622 };
+    const ox = 880 - 60 * (T_GLITCH - T_SQ_IN) + 24 * Math.sin(3.1 * T_GLITCH);
+    const oy = 620 + 30 * Math.sin(2.4 * T_GLITCH);
+    for (let i = 0; i < 16; i++) {
+      const ang = hash(i + 7) * TAU, v = 160 + hash(i + 31) * 380;
+      c.globalAlpha = (1 - u) * 0.9;
+      c.fillStyle = i % 3 === 0 ? CYAN : (i % 3 === 1 ? WHITE : ORANGE);
+      const sz = 8 + 8 * (1 - u);
+      c.fillRect(ox + Math.cos(ang) * v * u - sz / 2, oy + Math.sin(ang) * v * u - sz / 2, sz, sz);
+    }
+    c.globalAlpha = 1;
+  }
+}
+
+function drawMessage(c, t, f) {
+  if (t < T_TEXT || t >= T_CUT) return;
+  if (t > 5.7 && hash(f * 9.1) < 0.5) return;
+  const n = Math.min(MSG.length, Math.floor((t - T_TEXT) * 30) + 1);
+  const txt = MSG.slice(0, n);
+  const a = t > 5.5 ? (hash(f * 3.3) > 0.45 ? 1 : 0.2) : 1;
+  c.save();
+  c.font = '600 54px ui-monospace, "Roboto Mono", Menlo, Consolas, monospace';
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.globalAlpha = a;
+  if (hash(f * 6.7) < 0.22) { c.fillStyle = ORANGE; c.globalAlpha = a * 0.55; c.fillText(txt, 543, 1388); c.globalAlpha = a; }
+  c.shadowColor = CYAN; c.shadowBlur = 20 * CUR_S; c.fillStyle = WHITE;
+  c.fillText(txt, 540, 1384);
+  c.restore();
+}
+
+function drawHud(c, t) {
+  if (t >= 4.85) return;
+  const n = Math.floor(Math.min(t, T_GLITCH) * FPS);
+  c.save();
+  c.font = '500 30px ui-monospace, "Roboto Mono", Menlo, Consolas, monospace';
+  c.fillStyle = WHITE; c.globalAlpha = t > T_GLITCH ? 0.5 : 0.32;
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillText('FRAME ' + String(n).padStart(4, '0'), 60, 210);
+  c.restore();
+}
+
+/* ============================================================
+   SCENE
+   ============================================================ */
+function drawScene(c, t, f) {
+  const S = CUR_S;
+  c.setTransform(S, 0, 0, S, 0, 0);
+  c.globalAlpha = 1; c.shadowBlur = 0; c.globalCompositeOperation = 'source-over';
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0a0b0f'); bg.addColorStop(0.7, '#14161d'); bg.addColorStop(1, '#0b0c10');
+  c.fillStyle = bg; c.fillRect(0, 0, W, H);
+  if (t >= T_CUT) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); return; }
+
+  const tw = Math.min(t, T_GLITCH);        // world time freezes at the glitch
+  const cam = camAbs(t);
+  const gi = glitchI(t);
+  let z = 1 + 0.07 * smooth((t - 4.4) / 0.9) + 0.02 * t / DUR;
+  if (t >= T_GLITCH) z += 0.05 * Math.exp(-(t - T_GLITCH) * 9);
+  let shx = 0, shy = 0;
+  if (gi > 0) { shx = (hash(f * 2.3) - 0.5) * 44 * gi; shy = (hash(f * 5.1) - 0.5) * 30 * gi; }
+
+  c.save();
+  c.translate(540 + shx, 900 + shy); c.scale(z, z); c.translate(-540, -900);
+  drawBackdrop(c, cam, tw);
+  drawDust(c, cam, tw);
+  drawSquare(c, t);
+
+  const P = poseF0(t);
+  const fx = 540 + xpos(t) - cam;
+
+  // duplicate of F0 that briefly appears and disappears
+  if (t >= 4.05 && t < 4.5 && hash(f * 1.9) > 0.25) {
+    const G = poseF0(t - 0.2);
+    drawF0(c, G, fx - 190, { alpha: 0.5, eyeA: 1 - P.eyeA * 0.8, glow: false });
+  }
+  // chromatic fringe copies during the glitch
+  if (gi > 0.05) {
+    const d = 8 + 34 * gi;
+    drawF0(c, P, fx - d, { color: CYAN, alpha: 0.5 * gi + 0.15, eye: false, glow: false });
+    drawF0(c, P, fx + d, { color: ORANGE, alpha: 0.5 * gi + 0.15, eye: false, glow: false });
+  }
+  drawF0(c, P, fx, {});
+  c.restore();
+
+  // overlays (not affected by camera)
+  c.setTransform(S, 0, 0, S, 0, 0);
+  if (t >= T_GLITCH) {                       // frozen-world scanlines
+    c.globalAlpha = 0.05 * Math.min(1, (t - T_GLITCH) * 4); c.fillStyle = '#fff'; c.beginPath();
+    for (let y = 0; y < H; y += 8) c.rect(0, y, W, 2);
+    c.fill(); c.globalAlpha = 1;
+  }
+  const vg = c.createRadialGradient(540, 960, 500, 540, 960, 1250);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+  c.fillStyle = vg; c.fillRect(0, 0, W, H);
+
+  drawHud(c, t);
+  drawMessage(c, t, f);
+
+  if (f === Math.round(T_GLITCH * FPS)) {    // single impact frame
+    c.globalAlpha = 0.9; c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); c.globalAlpha = 1;
+  }
+}
+
+/* ============================================================
+   RENDER TARGETS (preview at half size, export at full size)
+   ============================================================ */
+function makeTarget(canvas, scale) {
+  canvas.width = Math.round(W * scale); canvas.height = Math.round(H * scale);
+  const buf = document.createElement('canvas');
+  buf.width = canvas.width; buf.height = canvas.height;
+  return { cv: canvas, ctx: canvas.getContext('2d'), buf, bctx: buf.getContext('2d'), S: scale };
+}
+function renderTo(tg, t) {
+  const f = Math.round(t * FPS);
+  CUR_S = tg.S;
+  drawScene(tg.bctx, t, f);
+  const c = tg.ctx, S = tg.S, bw = tg.buf.width;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.shadowBlur = 0;
+  c.drawImage(tg.buf, 0, 0);
+  const gi = glitchI(t);
+  if (gi > 0.04) {                           // horizontal slice displacement
+    for (let k = 0; k < 10; k++) {
+      if (hash2(f, k) < 0.3 + 0.5 * gi) {
+        const y = Math.floor(hash2(f, k + 20) * H * S);
+        const h = Math.max(1, Math.floor((20 + hash2(f, k + 40) * 170) * S));
+        const dx = Math.round((hash2(f, k + 60) - 0.5) * 2 * 140 * gi * S);
+        c.drawImage(tg.buf, 0, y, bw, h, dx, y, bw, h);
+      }
+    }
+    for (let k = 0; k < 3; k++) {            // colour blocks
+      if (hash2(f, k + 80) < 0.5 * gi) {
+        c.globalAlpha = 0.55; c.fillStyle = k % 2 ? ORANGE : CYAN;
+        c.fillRect(hash2(f, k + 90) * W * S, hash2(f, k + 100) * H * S, (60 + hash2(f, k + 110) * 240) * S, (6 + hash2(f, k + 120) * 24) * S);
+      }
+    }
+    c.globalAlpha = 1;
+  }
+}
+
+/* ============================================================
+   AUDIO: original synthesis (WebAudio). Works live and offline.
+   ============================================================ */
+const noiseCache = new WeakMap();
+function noiseBuf(a) {
+  let b = noiseCache.get(a);
+  if (b) return b;
+  b = a.createBuffer(1, a.sampleRate, a.sampleRate);
+  const d = b.getChannelData(0); let s = 12345;
+  for (let i = 0; i < d.length; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; d[i] = (s / 4294967296) * 2 - 1; }
+  noiseCache.set(a, b); return b;
+}
+function tone(a, out, type, f0, f1, when, dur, peak, lp) {
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, when);
+  if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, when + dur);
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(peak, when + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  let node = o;
+  if (lp) { const f = a.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; o.connect(f); node = f; }
+  node.connect(g); g.connect(out);
+  o.start(when); o.stop(when + dur + 0.05);
+}
+function noise(a, out, when, dur, ftype, freq, q, peak, attack) {
+  const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+  s.buffer = noiseBuf(a); s.loop = true;
+  f.type = ftype; f.frequency.value = freq; f.Q.value = q || 1;
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(peak, when + (attack || 0.004));
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  s.connect(f); f.connect(g); g.connect(out);
+  s.start(when); s.stop(when + dur + 0.05);
+}
+function noiseSweep(a, out, when, dur, f0, f1, peak) {
+  const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+  s.buffer = noiseBuf(a); s.loop = true;
+  f.type = 'bandpass'; f.Q.value = 2;
+  f.frequency.setValueAtTime(f0, when); f.frequency.exponentialRampToValueAtTime(f1, when + dur);
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(peak, when + dur * 0.5);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  s.connect(f); f.connect(g); g.connect(out);
+  s.start(when); s.stop(when + dur + 0.05);
+}
+
+function buildEvents() {
+  const ev = [];
+  footTimes().forEach((t, i) => ev.push({ t, k: 'step', v: 0.8 + 0.2 * hash(i + 3) }));
+  ev.push({ t: 0.5, k: 'inhale' });
+  ev.push({ t: T_WALK0, k: 'launch' });
+  ev.push({ t: T_SQ_IN, k: 'pop' });
+  [3.2, 3.34, 3.52, 3.66, 3.8].forEach(t => ev.push({ t, k: 'tick' }));
+  ev.push({ t: T_GLITCH, k: 'glitch' });
+  [[NOTES[0], 880], [NOTES[1], 659.25], [NOTES[2], 440]].forEach(([t, fr]) => ev.push({ t, k: 'note', fr }));
+  ev.push({ t: 4.05, k: 'ghostIn' });
+  ev.push({ t: 4.45, k: 'ghostOut' });
+  ev.push({ t: T_SQ_OUT, k: 'delete' });
+  for (let k = 0; k < 11; k++) ev.push({ t: T_TEXT + (2 * k) / 30, k: 'type' });
+  ev.push({ t: T_CUT, k: 'cut' });
+  return ev;
+}
+const EVENTS = buildEvents();
+
+function playEvent(a, out, w, e) {
+  switch (e.k) {
+    case 'step':
+      tone(a, out, 'sine', 130, 48, w, 0.16, 0.5 * e.v);
+      noise(a, out, w, 0.05, 'bandpass', 1800, 1, 0.16 * e.v);
+      break;
+    case 'inhale': noiseSweep(a, out, w, 0.34, 300, 1400, 0.10); break;
+    case 'launch': noiseSweep(a, out, w, 0.28, 1500, 300, 0.12); tone(a, out, 'sine', 90, 60, w, 0.2, 0.25); break;
+    case 'pop': tone(a, out, 'sine', 700, 1500, w, 0.12, 0.2); tone(a, out, 'triangle', 1400, 2100, w + 0.03, 0.08, 0.06); break;
+    case 'tick': noise(a, out, w, 0.04, 'highpass', 3500, 1, 0.12); tone(a, out, 'square', 2400, 1800, w, 0.03, 0.04, 4000); break;
+    case 'glitch':
+      tone(a, out, 'sine', 70, 32, w, 0.5, 0.7);
+      for (let i = 0; i < 8; i++) noise(a, out, w + i * 0.045, 0.035, 'bandpass', 600 + hash(i + 9) * 4500, 3, 0.3);
+      break;
+    case 'note':   // the three-note missing-frame signature: A5, E5, A4
+      tone(a, out, 'square', e.fr, e.fr, w, 0.17, 0.15, 2600);
+      tone(a, out, 'triangle', e.fr / 2, e.fr / 2, w, 0.2, 0.18);
+      tone(a, out, 'square', e.fr * 1.006, e.fr * 1.006, w, 0.12, 0.05, 2200);
+      break;
+    case 'ghostIn': tone(a, out, 'sine', 200, 1200, w, 0.38, 0.09); break;
+    case 'ghostOut': tone(a, out, 'sine', 1100, 160, w, 0.3, 0.09); break;
+    case 'delete': tone(a, out, 'sawtooth', 900, 60, w, 0.4, 0.14, 1800); noise(a, out, w, 0.25, 'highpass', 2500, 1, 0.16); break;
+    case 'type': tone(a, out, 'square', 1800, 1800, w, 0.025, 0.04, 3000); break;
+    case 'cut': tone(a, out, 'sine', 60, 36, w, 0.45, 0.8); break;
+  }
+}
+
+function makeChain(a, ...dests) {
+  const comp = a.createDynamicsCompressor();
+  const m = a.createGain(); m.gain.value = 0.9;
+  m.connect(comp); dests.forEach(d => comp.connect(d));
+  return { input: m };
+}
+
+// base = context time that corresponds to timeline position fromT
+function scheduleAll(a, out, base, fromT) {
+  const when = t => base + (t - fromT);
+  // ambience: low drone + air, silent after the freeze (strategic silence)
+  const s0 = Math.max(fromT, 0), s1 = T_GLITCH;
+  if (s0 < s1 - 0.05) {
+    const g = a.createGain();
+    g.gain.setValueAtTime(fromT <= 0.001 ? 0.0001 : 1, when(s0));
+    if (fromT <= 0.001) g.gain.linearRampToValueAtTime(1, when(s0) + 0.6);
+    g.gain.setValueAtTime(1, when(s1) - 0.03);
+    g.gain.linearRampToValueAtTime(0.0001, when(s1));
+    g.connect(out);
+    [[55, 0.05], [55.45, 0.045], [110.2, 0.012]].forEach(([fr, v]) => {
+      const o = a.createOscillator(), og = a.createGain();
+      o.type = 'sine'; o.frequency.value = fr; og.gain.value = v;
+      o.connect(og); og.connect(g); o.start(when(s0)); o.stop(when(s1) + 0.05);
+    });
+    const n = a.createBufferSource(), nf = a.createBiquadFilter(), ng = a.createGain();
+    n.buffer = noiseBuf(a); n.loop = true; nf.type = 'lowpass'; nf.frequency.value = 380; ng.gain.value = 0.03;
+    n.connect(nf); nf.connect(ng); ng.connect(g); n.start(when(s0)); n.stop(when(s1) + 0.05);
+  }
+  EVENTS.forEach(e => { if (e.t >= fromT - 0.001) playEvent(a, out, when(e.t), e); });
+}
+
+function wavBlob(buf) {
+  const n = buf.length, ch = 2, sr = buf.sampleRate;
+  const dv = new DataView(new ArrayBuffer(44 + n * ch * 2));
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); dv.setUint32(4, 36 + n * ch * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, ch, true);
+  dv.setUint32(24, sr, true); dv.setUint32(28, sr * ch * 2, true); dv.setUint16(32, ch * 2, true); dv.setUint16(34, 16, true);
+  ws(36, 'data'); dv.setUint32(40, n * ch * 2, true);
+  const c0 = buf.getChannelData(0), c1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : c0;
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    dv.setInt16(o, Math.round(clamp(c0[i], -1, 1) * 32767), true); o += 2;
+    dv.setInt16(o, Math.round(clamp(c1[i], -1, 1) * 32767), true); o += 2;
+  }
+  return new Blob([dv], { type: 'audio/wav' });
+}
+async function renderAudioOffline() {
+  const off = new OfflineAudioContext(2, 48000 * DUR, 48000);
+  const chain = makeChain(off, off.destination);
+  scheduleAll(off, chain.input, 0, 0);
+  return off.startRendering();
+}
+
+/* ============================================================
+   PLAYER
+   ============================================================ */
+const view = makeTarget($('preview'), 0.5);
+const state = { t: 0, playing: false, fromT: 0, startPerf: 0 };
+const LAT = 0.08;
+let actx = null, session = null, lastF = -1, busy = false;
+
+const log = m => { const el = $('log'); el.textContent += m + '\n'; el.scrollTop = el.scrollHeight; };
+const setStatus = m => { $('status').textContent = m; };
+const setProgress = v => { const p = $('prog'); p.hidden = false; p.value = v; };
+
+function updateUI(f) {
+  $('seek').value = f;
+  $('clock').textContent = (f / FPS).toFixed(2) + 's \u00b7 f' + String(f).padStart(3, '0') + '/' + (NF - 1);
+}
+function drawNow() {
+  const f = Math.min(NF - 1, Math.floor(state.t * FPS + 1e-6));
+  lastF = f; renderTo(view, f / FPS); updateUI(f);
+}
+function stopAudio() {
+  if (!session) return;
+  const s = session; session = null;
+  try { s.chain.input.gain.setTargetAtTime(0, actx.currentTime, 0.01); } catch (e) {}
+  setTimeout(() => { try { s.chain.input.disconnect(); } catch (e) {} }, 150);
+}
+async function play() {
+  if (busy) return;
+  if (state.playing) return;
+  if (state.t >= DUR - 1 / FPS - 1e-6) state.t = 0;
+  try {
+    if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); }
+    if (actx) await actx.resume();
+  } catch (e) { log('Audio unavailable: ' + e.message); actx = null; }
+  state.fromT = state.t;
+  state.startPerf = performance.now();
+  state.playing = true;
+  if (actx) {
+    const chain = makeChain(actx, actx.destination);
+    session = { chain };
+    scheduleAll(actx, chain.input, actx.currentTime + LAT, state.fromT);
+  }
+  setStatus('Playing…');
+}
+function pause() {
+  if (state.playing) { state.playing = false; stopAudio(); setStatus('Paused.'); }
+}
+function restart() {
+  if (busy) return;
+  state.playing = false; stopAudio(); state.t = 0; drawNow(); play();
+}
+function tick() {
+  requestAnimationFrame(tick);
+  if (state.playing) {
+    const el = (performance.now() - state.startPerf) / 1000;
+    state.t = Math.min(DUR, state.fromT + Math.max(0, el - LAT));
+    if (state.t >= DUR - 1 / FPS) {
+      state.t = DUR - 1 / FPS; state.playing = false; stopAudio(); setStatus('Finished. Tap Play to watch again.');
+    }
+  }
+  const f = Math.min(NF - 1, Math.floor(state.t * FPS + 1e-6));
+  if (f !== lastF) { lastF = f; renderTo(view, f / FPS); updateUI(f); }
+}
+
+$('bPlay').onclick = play;
+$('bPause').onclick = pause;
+$('bRestart').onclick = restart;
+$('seek').oninput = e => { if (busy) return; pause(); state.t = (+e.target.value) / FPS; drawNow(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden && state.playing && !busy) pause(); });
+
+/* ============================================================
+   EXPORT
+   Path A: WebCodecs H.264 (+AAC) -> MP4 via mp4-muxer
+   Path B: MediaRecorder (real-time) -> MP4 or WebM, whichever Chrome supports
+   ============================================================ */
+const CAP = { ve: false, h264: null, ae: false, aac: false, mux: false, off: false, mr: null };
+
+function pickRecorderType() {
+  if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) return null;
+  const list = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  for (const m of list) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {} }
+  return null;
+}
+async function detect() {
+  CAP.mux = typeof window.Mp4Muxer !== 'undefined';
+  CAP.off = typeof OfflineAudioContext !== 'undefined';
+  CAP.ve = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+  if (CAP.ve) {
+    for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.640032', 'avc1.42001f']) {
+      try {
+        const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: 8000000, framerate: FPS });
+        if (r && r.supported) { CAP.h264 = codec; break; }
+      } catch (e) {}
+    }
+  }
+  CAP.ae = typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined';
+  if (CAP.ae) {
+    try {
+      const r = await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
+      CAP.aac = !!(r && r.supported);
+    } catch (e) {}
+  }
+  CAP.mr = pickRecorderType();
+
+  const row = (ok, text, maybe) => '<li class="' + (ok ? 'ok' : (maybe ? 'maybe' : 'no')) + '">' + (ok ? '\u2713 ' : (maybe ? '\u2022 ' : '\u2717 ')) + text + '</li>';
+  const pathA = CAP.ve && CAP.h264 && CAP.mux && CAP.off;
+  $('caps').innerHTML =
+    row(CAP.mux, 'MP4 muxer library loaded') +
+    row(CAP.ve && !!CAP.h264, 'H.264 video encoder' + (CAP.h264 ? ' (' + CAP.h264 + ')' : '')) +
+    row(CAP.aac, 'AAC audio encoder', !CAP.aac) +
+    row(!!CAP.mr, 'MediaRecorder fallback' + (CAP.mr ? ' (' + CAP.mr.split(';')[0] + ')' : '')) +
+    row(pathA, pathA ? 'Export route: native MP4' + (CAP.aac ? ' with audio' : ' (video only + separate WAV)') :
+      (CAP.mr ? 'Export route: MediaRecorder (real-time)' : 'No export route available'), !pathA && !!CAP.mr);
+  log('Capability check done. Nothing here proves export works until you tap Export.');
+}
+
+function showResult(blob, filename, notes) {
+  if (showResult.url) URL.revokeObjectURL(showResult.url);
+  const url = URL.createObjectURL(blob); showResult.url = url;
+  const mb = (blob.size / 1048576).toFixed(2);
+  const r = $('result'); r.innerHTML = '';
+  if (blob.type.startsWith('video')) {
+    const v = document.createElement('video'); v.controls = true; v.playsInline = true; v.src = url; r.appendChild(v);
+  }
+  const a = document.createElement('a'); a.href = url; a.download = filename;
+  a.textContent = 'Download ' + filename + ' (' + mb + ' MB)'; r.appendChild(a);
+  (notes || []).forEach(n => { if (typeof n === 'string') { const p = document.createElement('p'); p.textContent = n; r.appendChild(p); } else { r.appendChild(n); } });
+  setStatus('Export finished: ' + filename + ' (' + mb + ' MB). Check the video below.');
+  log('Export finished: ' + filename + ' ' + blob.size + ' bytes, type ' + blob.type);
+  try { a.click(); } catch (e) {}
+}
+
+async function exportMp4() {
+  log('Export route A: WebCodecs H.264 -> MP4');
+  setStatus('Rendering audio…'); setProgress(0);
+  const audioBuf = await renderAudioOffline();
+  const useAudio = CAP.aac;
+  const target = new Mp4Muxer.ArrayBufferTarget();
+  const opts = { target, video: { codec: 'avc', width: W, height: H }, fastStart: 'in-memory', firstTimestampBehavior: 'offset' };
+  if (useAudio) opts.audio = { codec: 'aac', numberOfChannels: 2, sampleRate: 48000 };
+  const muxer = new Mp4Muxer.Muxer(opts);
+
+  let encErr = null;
+  const venc = new VideoEncoder({ output: (ch, meta) => muxer.addVideoChunk(ch, meta), error: e => { encErr = e; } });
+  venc.configure({ codec: CAP.h264, width: W, height: H, bitrate: 8000000, framerate: FPS });
+
+  const tg = makeTarget(document.createElement('canvas'), 1);
+  setStatus('Encoding video… 0%');
+  for (let i = 0; i < NF; i++) {
+    if (encErr) throw encErr;
+    renderTo(tg, i / FPS);
+    const vf = new VideoFrame(tg.cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+    venc.encode(vf, { keyFrame: i % FPS === 0 });
+    vf.close();
+    while (venc.encodeQueueSize > 6) { if (encErr) throw encErr; await sleep(4); }
+    if (i % 3 === 0) { setProgress(i / NF * 0.85); setStatus('Encoding video… ' + Math.round(i / NF * 100) + '%'); await sleep(0); }
+  }
+  await venc.flush(); venc.close();
+  if (encErr) throw encErr;
+
+  if (useAudio) {
+    setStatus('Encoding audio…');
+    const aenc = new AudioEncoder({ output: (ch, meta) => muxer.addAudioChunk(ch, meta), error: e => { encErr = e; } });
+    aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
+    const c0 = audioBuf.getChannelData(0), c1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : c0;
+    const BLK = 4800;
+    for (let s = 0; s < audioBuf.length; s += BLK) {
+      const n = Math.min(BLK, audioBuf.length - s);
+      const data = new Float32Array(n * 2);
+      data.set(c0.subarray(s, s + n), 0); data.set(c1.subarray(s, s + n), n);
+      const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(s / 48000 * 1e6), data });
+      aenc.encode(ad); ad.close();
+    }
+    await aenc.flush(); aenc.close();
+    if (encErr) throw encErr;
+  }
+  setProgress(0.97);
+  muxer.finalize();
+  const blob = new Blob([target.buffer], { type: 'video/mp4' });
+  const notes = [];
+  if (!useAudio) {
+    const wav = wavBlob(audioBuf), wurl = URL.createObjectURL(wav);
+    const wa = document.createElement('a'); wa.className = 'alt'; wa.href = wurl; wa.download = 'frame-zero-proto-audio.wav';
+    wa.textContent = 'Download frame-zero-proto-audio.wav';
+    notes.push('This device has no AAC encoder, so the MP4 has no sound. Download the WAV too, then merge in Termux:');
+    notes.push(wa);
+    const p = document.createElement('p'); p.innerHTML = '<code>ffmpeg -i frame-zero-proto.mp4 -i frame-zero-proto-audio.wav -c:v copy -c:a aac -shortest frame-zero-proto-final.mp4</code>';
+    notes.push(p);
+  }
+  setProgress(1);
+  showResult(blob, 'frame-zero-proto.mp4', notes);
+}
+
+async function exportRecorder() {
+  log('Export route B: MediaRecorder (real-time, keep this tab open and on screen)');
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const a = new AC(); await a.resume();
+  const dest = a.createMediaStreamDestination();
+  const chain = makeChain(a, dest);
+  const tg = makeTarget(document.createElement('canvas'), 1);
+  renderTo(tg, 0);
+  const vs = tg.cv.captureStream(FPS);
+  const stream = new MediaStream([...vs.getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  const rec = new MediaRecorder(stream, { mimeType: CAP.mr, videoBitsPerSecond: 8000000 });
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  const stopped = new Promise(r => { rec.onstop = r; });
+  rec.start(250);
+  const LATENCY = 0.15;
+  scheduleAll(a, chain.input, a.currentTime + LATENCY, 0);
+  const t0 = performance.now() + LATENCY * 1000;
+  setStatus('Recording in real time… keep this screen on.');
+  await new Promise(res => {
+    const loop = () => {
+      const t = (performance.now() - t0) / 1000;
+      const tt = clamp(t, 0, DUR - 1 / FPS);
+      renderTo(tg, Math.floor(tt * FPS + 1e-6) / FPS);
+      setProgress(clamp(t / DUR));
+      if (t >= DUR + 0.15) { res(); return; }
+      requestAnimationFrame(loop);
+    };
+    loop();
+  });
+  rec.stop(); await stopped; try { a.close(); } catch (e) {}
+  const type = (rec.mimeType || CAP.mr).split(';')[0];
+  const ext = type.indexOf('mp4') >= 0 ? 'mp4' : 'webm';
+  const blob = new Blob(chunks, { type });
+  const notes = [];
+  if (ext === 'webm') {
+    notes.push('This is a WebM file (Chrome could not record MP4 here). Convert it in Termux:');
+    const p = document.createElement('p'); p.innerHTML = '<code>ffmpeg -i frame-zero-proto.webm -c:v libx264 -r 30 -pix_fmt yuv420p -c:a aac frame-zero-proto.mp4</code>';
+    notes.push(p);
+  }
+  notes.push('Real-time recording can drop frames on slower phones. Route A (native MP4) is the better route when available.');
+  setProgress(1);
+  showResult(blob, 'frame-zero-proto.' + ext, notes);
+}
+
+async function doExport() {
+  if (busy) return;
+  pause();
+  busy = true; $('bExport').disabled = true; $('bPlay').disabled = true; $('bRestart').disabled = true; $('seek').disabled = true;
+  $('result').innerHTML = '';
+  try {
+    let done = false;
+    if (CAP.ve && CAP.h264 && CAP.mux && CAP.off) {
+      try { await exportMp4(); done = true; }
+      catch (e) { log('Route A failed: ' + (e && e.message ? e.message : e)); log('Trying route B…'); }
+    } else {
+      log('Route A unavailable on this device/browser (see capabilities list).');
+    }
+    if (!done) {
+      if (CAP.mr) { await exportRecorder(); done = true; }
+      else { setStatus('Export is not possible in this browser. See the log and capabilities list.'); log('No export route available.'); }
+    }
+  } catch (e) {
+    setStatus('Export failed: ' + (e && e.message ? e.message : e));
+    log('Export failed: ' + (e && e.stack ? e.stack : e));
+  } finally {
+    busy = false; $('bExport').disabled = false; $('bPlay').disabled = false; $('bRestart').disabled = false; $('seek').disabled = false;
+    $('prog').hidden = true;
+    state.t = 0; drawNow();
+  }
+}
+$('bExport').onclick = doExport;
+
+/* ============================================================
+   START
+   ============================================================ */
+window.addEventListener('error', e => log('Error: ' + e.message));
+window.addEventListener('unhandledrejection', e => log('Promise error: ' + (e.reason && e.reason.message ? e.reason.message : e.reason)));
+log('FRAME ZERO prototype 0.1 loaded. Footstep times (s): ' + footTimes().map(x => x.toFixed(2)).join(', '));
+drawNow();
+detect();
+requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
